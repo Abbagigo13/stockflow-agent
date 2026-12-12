@@ -1,0 +1,6 @@
+{
+  "name": "StockFlow",
+  "description": "AI-powered market intelligence and tokenized equity (xStocks) analytics on Solana, powered by CoinGecko Pro API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
