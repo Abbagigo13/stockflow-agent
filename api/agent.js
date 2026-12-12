@@ -1,14 +1,14 @@
 /* global process */
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import OpenAI from "openai";
 import { checkRateLimit } from "./_rateLimit.js";
 import { getCoinGeckoApiKey } from "./_coingecko.js";
 import { executeAgentTool } from "./_agentTools.js";
 
-const AGENT_MODEL = "gemini-3.5-flash-lite";
+const AGENT_MODEL = "qwen-max"; // or qwen-plus
 const MAX_TOOL_TURNS = 4;
 
-function getGeminiClient() {
-  const apiKey = (process.env.GEMINI_API_KEY || "")
+function getQwenClient() {
+  const apiKey = (process.env.DASHSCOPE_API_KEY || process.env.QWEN_API_KEY || process.env.GEMINI_API_KEY || "")
     .trim()
     .replace(/^["']|["']$/g, "");
 
@@ -16,103 +16,111 @@ function getGeminiClient() {
     return null;
   }
 
-  return new GoogleGenAI({
+  // DashScope OpenAI-compatible endpoint (Singapore region / International)
+  return new OpenAI({
     apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
+    baseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
   });
 }
 
-const AGENT_TOOLS = [
+const QWEN_TOOLS = [
   {
-    functionDeclarations: [
-      {
-        name: "get_rwa_markets_snapshot",
-        description:
-          "Fetch live CoinGecko Pro RWA market prices, underlying equity reference prices, peg deviations (%), 24h changes, 24h USD volume, and Solana DEX pool reserves (USD) across all 10 tracked Solana xStocks or for a single xStock symbol.",
-        parameters: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: {
-              type: Type.STRING,
-              description:
-                "Optional xStock ticker such as NVDAx, SPYx, AAPLx, TSLAx, MSFTx, AMZNx, GOOGLx, METAx, QQQx, COINx. Leave empty to fetch all 10.",
-            },
+    type: "function",
+    function: {
+      name: "get_rwa_markets_snapshot",
+      description:
+        "Fetch live CoinGecko Pro RWA market prices, underlying equity reference prices, peg deviations (%), 24h changes, 24h USD volume, and Solana DEX pool reserves (USD) across all 10 tracked Solana xStocks or for a single xStock symbol.",
+      parameters: {
+        type: "object",
+        properties: {
+          symbol: {
+            type: "string",
+            description:
+              "Optional xStock ticker such as NVDAx, SPYx, AAPLx, TSLAx, MSFTx, AMZNx, GOOGLx, METAx, QQQx, COINx. Leave empty to fetch all 10.",
           },
         },
       },
-      {
-        name: "get_rwa_asset_detail",
-        description:
-          "Fetch CoinGecko Pro RWA asset metadata and constituent onchain token deployments across blockchains via /rwas/{id}?tokens=true.",
-        parameters: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: {
-              type: Type.STRING,
-              description: "xStock symbol like NVDAx or underlying ticker like NVDA.",
-            },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_rwa_asset_detail",
+      description:
+        "Fetch CoinGecko Pro RWA asset metadata and constituent onchain token deployments across blockchains via /rwas/{id}?tokens=true.",
+      parameters: {
+        type: "object",
+        properties: {
+          symbol: {
+            type: "string",
+            description: "xStock symbol like NVDAx or underlying ticker like NVDA.",
           },
-          required: ["symbol"],
         },
+        required: ["symbol"],
       },
-      {
-        name: "get_solana_dex_pools",
-        description:
-          "Fetch top Solana DEX liquidity pools (Raydium, Orca, Meteora, etc.) for a tokenized equity including per-pool reserve USD, 24h volume, and pool address.",
-        parameters: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: {
-              type: Type.STRING,
-              description: "Tracked xStock symbol (e.g. NVDAx, SPYx).",
-            },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_solana_dex_pools",
+      description:
+        "Fetch top Solana DEX liquidity pools (Raydium, Orca, Meteora, etc.) for a tokenized equity including per-pool reserve USD, 24h volume, and pool address.",
+      parameters: {
+        type: "object",
+        properties: {
+          symbol: {
+            type: "string",
+            description: "Tracked xStock symbol (e.g. NVDAx, SPYx).",
           },
-          required: ["symbol"],
         },
+        required: ["symbol"],
       },
-      {
-        name: "get_token_price_history",
-        description:
-          "Fetch historical price series and summary return/high/low/range metrics from CoinGecko Pro RWA market_chart (1D, 1W, 1M) or Solana Onchain 1m OHLCV (1H).",
-        parameters: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: {
-              type: Type.STRING,
-              description: "Tracked xStock symbol (e.g. NVDAx, SPYx).",
-            },
-            timeframe: {
-              type: Type.STRING,
-              description: "One of 1H, 1D, 1W, 1M.",
-            },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_token_price_history",
+      description:
+        "Fetch historical price series and summary return/high/low/range metrics from CoinGecko Pro RWA market_chart (1D, 1W, 1M) or Solana Onchain 1m OHLCV (1H).",
+      parameters: {
+        type: "object",
+        properties: {
+          symbol: {
+            type: "string",
+            description: "Tracked xStock symbol (e.g. NVDAx, SPYx).",
           },
-          required: ["symbol", "timeframe"],
-        },
-      },
-      {
-        name: "get_jupiter_swap_quote",
-        description:
-          "Fetch a live quote-only Jupiter swap route estimate on Solana from USDC into a target xStock for a specified USD dollar amount.",
-        parameters: {
-          type: Type.OBJECT,
-          properties: {
-            symbol: {
-              type: Type.STRING,
-              description: "Target xStock symbol (e.g. NVDAx).",
-            },
-            amountUsd: {
-              type: Type.NUMBER,
-              description: "USD notional amount to quote in USDC.",
-            },
+          timeframe: {
+            type: "string",
+            description: "One of 1H, 1D, 1W, 1M.",
           },
-          required: ["symbol", "amountUsd"],
         },
+        required: ["symbol", "timeframe"],
       },
-    ],
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_jupiter_swap_quote",
+      description:
+        "Fetch a live quote-only Jupiter swap route estimate on Solana from USDC into a target xStock for a specified USD dollar amount.",
+      parameters: {
+        type: "object",
+        properties: {
+          symbol: {
+            type: "string",
+            description: "Target xStock symbol (e.g. NVDAx).",
+          },
+          amountUsd: {
+            type: "number",
+            description: "USD notional amount to quote in USDC.",
+          },
+        },
+        required: ["symbol", "amountUsd"],
+      },
+    },
   },
 ];
 
@@ -319,11 +327,11 @@ export default async function handler(req, res) {
     });
   }
 
-  const ai = getGeminiClient();
-  if (!ai) {
+  const client = getQwenClient();
+  if (!client) {
     return res.status(500).json({
       success: false,
-      error: "GEMINI_API_KEY is not configured on the server.",
+      error: "DASHSCOPE_API_KEY or QWEN_API_KEY is not configured on the server.",
     });
   }
 
@@ -367,7 +375,10 @@ export default async function handler(req, res) {
   });
 
   const systemInstruction = buildSystemInstruction(activeMode);
-  const contents = [{ role: "user", parts: [{ text: userPrompt }] }];
+  const messages = [
+    { role: "system", content: systemInstruction },
+    { role: "user", content: userPrompt },
+  ];
   const toolTrace = [];
   const startedAt = Date.now();
 
@@ -391,7 +402,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    let finalResponse = null;
+    let finalCompletion = null;
 
     for (let step = 1; step <= MAX_TOOL_TURNS; step++) {
       if (clientClosed) break;
@@ -405,44 +416,43 @@ export default async function handler(req, res) {
             : `Evaluating tool outputs (turn ${step})...`,
       });
 
-      const response = await ai.models.generateContent({
+      const completion = await client.chat.completions.create({
         model: AGENT_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-          tools: AGENT_TOOLS,
-        },
+        messages,
+        tools: QWEN_TOOLS,
+        tool_choice: "auto",
       });
 
-      const functionCalls = response.functionCalls;
+      const responseMessage = completion.choices?.[0]?.message;
+      if (!responseMessage) break;
 
-      if (!functionCalls || functionCalls.length === 0) {
-        finalResponse = response;
+      messages.push(responseMessage);
+
+      const toolCalls = responseMessage.tool_calls;
+      if (!toolCalls || toolCalls.length === 0) {
+        finalCompletion = responseMessage.content;
         break;
       }
 
-      const modelContent = response.candidates?.[0]?.content;
-      if (modelContent) {
-        contents.push(modelContent);
-      }
-
       const toolOutcomes = await Promise.all(
-        functionCalls.map(async (call, index) => {
-          const callId = call.id || `${step}-${index}-${call.name}`;
+        toolCalls.map(async (toolCall, index) => {
+          const callId = toolCall.id || `${step}-${index}-${toolCall.function.name}`;
+          const args = JSON.parse(toolCall.function.arguments || "{}");
+
           emitSse("tool_start", {
             id: callId,
             step,
-            tool: call.name,
-            args: call.args || {},
+            tool: toolCall.function.name,
+            args,
           });
 
           try {
-            const outcome = await executeAgentTool(call.name, call.args || {});
+            const outcome = await executeAgentTool(toolCall.function.name, args);
             const traceItem = {
               id: callId,
               step,
-              tool: call.name,
-              args: call.args || {},
+              tool: toolCall.function.name,
+              args,
               endpoint: outcome.endpoint,
               durationMs: outcome.durationMs,
               status: "ok",
@@ -451,14 +461,20 @@ export default async function handler(req, res) {
             };
             toolTrace.push(traceItem);
             emitSse("tool_result", traceItem);
-            return outcome.result;
+
+            return {
+              tool_call_id: toolCall.id,
+              role: "tool",
+              name: toolCall.function.name,
+              content: JSON.stringify(outcome.result),
+            };
           } catch (err) {
             const msg = err?.message || "Tool execution failed";
             const traceItem = {
               id: callId,
               step,
-              tool: call.name,
-              args: call.args || {},
+              tool: toolCall.function.name,
+              args,
               endpoint: "tool-error",
               durationMs: 0,
               status: "error",
@@ -467,51 +483,40 @@ export default async function handler(req, res) {
             };
             toolTrace.push(traceItem);
             emitSse("tool_result", traceItem);
-            return { error: msg };
+
+            return {
+              tool_call_id: toolCall.id,
+              role: "tool",
+              name: toolCall.function.name,
+              content: JSON.stringify({ error: msg }),
+            };
           }
         })
       );
 
-      contents.push({
-        role: "user",
-        parts: functionCalls.map((call, idx) => ({
-          functionResponse: {
-            id: call.id,
-            name: call.name,
-            response: { result: toolOutcomes[idx] },
-          },
-        })),
-      });
+      messages.push(...toolOutcomes);
     }
 
-    // If loop hit MAX_TOOL_TURNS while model still asked for tools, force final synthesis without tools
-    if (!finalResponse && !clientClosed) {
+    if (!finalCompletion && !clientClosed) {
       emitSse("status", {
         step: MAX_TOOL_TURNS + 1,
         phase: "synthesizing",
         message: `Synthesizing grounded output from ${toolTrace.length} live tool calls...`,
       });
 
-      finalResponse = await ai.models.generateContent({
-        model: AGENT_MODEL,
-        contents: [
-          ...contents,
-          {
-            role: "user",
-            parts: [
-              {
-                text: "Synthesize your final grounded JSON response now using ONLY the tool data collected above.",
-              },
-            ],
-          },
-        ],
-        config: {
-          systemInstruction,
-        },
+      messages.push({
+        role: "user",
+        content: "Synthesize your final grounded JSON response now using ONLY the tool data collected above.",
       });
+
+      const finalRes = await client.chat.completions.create({
+        model: AGENT_MODEL,
+        messages,
+      });
+      finalCompletion = finalRes.choices?.[0]?.message?.content || "";
     }
 
-    const rawText = finalResponse?.text || "";
+    const rawText = finalCompletion || "";
     const parsed = parseJsonResponse(rawText);
 
     const payload = {
@@ -536,24 +541,13 @@ export default async function handler(req, res) {
 
     return res.status(200).json(payload);
   } catch (error) {
-    console.error("[StockFlow] Agent error:", error);
+    console.error("[StockFlow] Qwen Agent error:", error);
     const status = error?.status || 500;
-    const rawMsg = error?.message || "StockFlow AI Agent execution failed.";
-    const isRateOrQuota =
-      status === 429 ||
-      rawMsg.includes("429") ||
-      rawMsg.includes("RESOURCE_EXHAUSTED");
-    const isDailyFreeTier =
-      rawMsg.includes("PerDay") || rawMsg.includes("FreeTier");
-    const friendlyMsg = isDailyFreeTier
-      ? "Gemini API free-tier daily request quota reached. Select a billing-enabled API key in Settings > Secrets (or hosting environment) to increase quota."
-      : isRateOrQuota
-        ? "Gemini API rate limit reached briefly while running multiple tool turns. Please wait a few seconds and retry."
-        : rawMsg;
+    const rawMsg = error?.message || "StockFlow Qwen Agent execution failed.";
 
     const errorPayload = {
       success: false,
-      error: friendlyMsg,
+      error: rawMsg,
       toolTrace,
     };
 
