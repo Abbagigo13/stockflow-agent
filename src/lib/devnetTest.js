@@ -55,10 +55,11 @@ export async function runDevnetChecks(address) {
   let balanceLamports = 0;
 
   if (rpcIsDevnet) {
-    balanceLamports = await connection.getBalance(
+    const lamports = await connection.getBalance(
       new PublicKey(address),
       "confirmed"
     );
+    balanceLamports = Number(lamports);
   }
 
   return {
@@ -66,7 +67,7 @@ export async function runDevnetChecks(address) {
     isPhantom: provider?.isPhantom === true,
     rpcIsDevnet,
     balanceSol: balanceLamports / LAMPORTS_PER_SOL,
-    hasEnoughSol: balanceLamports >= MIN_TEST_BALANCE_LAMPORTS,
+    hasEnoughSol: balanceLamports >= Number(MIN_TEST_BALANCE_LAMPORTS),
   };
 }
 
