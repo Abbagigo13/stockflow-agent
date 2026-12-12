@@ -2,7 +2,7 @@
 
 **Autonomous Tool-Calling AI Agent & Financial Terminal for Tokenized Equities (xStocks) on Solana — Powered by CoinGecko Pro API.**
 
-[![Live Demo](https://img.shields.io/badge/Live-Demo-43ff9b?style=flat-square&logo=vercel)](https://stockflow-abbagigo.vercel.app)
+[![Live Demo](https://img.shields.io/badge/Live-Demo-43ff9b?style=flat-square&logo=vercel)](https://stockflow-agent.vercel.app/)
 [![Hackathon](https://img.shields.io/badge/Superteam_%C3%97_CoinGecko-Long_Tail_Hackathon-orange?style=flat-square)](https://superteam.fun/earn/hackathon/long-tail)
 [![Track](https://img.shields.io/badge/Track-AI_Agents-blue?style=flat-square)](https://superteam.fun/earn/hackathon/long-tail)
 
