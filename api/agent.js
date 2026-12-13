@@ -4,8 +4,10 @@ import { checkRateLimit } from "./_rateLimit.js";
 import { getCoinGeckoApiKey } from "./_coingecko.js";
 import { executeAgentTool } from "./_agentTools.js";
 
-const AGENT_MODEL = "qwen-max"; // or qwen-plus
-const MAX_TOOL_TURNS = 4;
+const AGENT_MODEL =
+  (process.env.QWEN_MODEL || "").trim() || "qwen-plus";
+const MAX_TOOL_TURNS = 3;
+const SOFT_DEADLINE_MS = 40000; // Leave headroom under Vercel's 60s maxDuration
 
 function getQwenClient() {
   const apiKey = (process.env.DASHSCOPE_API_KEY || process.env.QWEN_API_KEY || process.env.GEMINI_API_KEY || "")
@@ -29,14 +31,14 @@ const QWEN_TOOLS = [
     function: {
       name: "get_rwa_markets_snapshot",
       description:
-        "Fetch live CoinGecko Pro RWA market prices, underlying equity reference prices, peg deviations (%), 24h changes, 24h USD volume, and Solana DEX pool reserves (USD) across all 10 tracked Solana xStocks or for a single xStock symbol.",
+        "Fetch live CoinGecko Pro RWA market prices, underlying equity reference prices, peg deviations (%), 24h changes, 24h USD volume, and Solana DEX pool reserves (USD) across all 20 tracked Solana xStocks or for a single xStock symbol.",
       parameters: {
         type: "object",
         properties: {
           symbol: {
             type: "string",
             description:
-              "Optional xStock ticker such as NVDAx, SPYx, AAPLx, TSLAx, MSFTx, AMZNx, GOOGLx, METAx, QQQx, COINx. Leave empty to fetch all 10.",
+              "Optional xStock ticker such as NVDAx, SPYx, AAPLx, TSLAx, MSFTx, AMZNx, GOOGLx, METAx, QQQx, COINx, NFLXx, AMDx, INTCx, JPMx, VEx, JNJx, WMTx, DISx, PYPLx, ARKKx. Leave empty to fetch all 20.",
           },
         },
       },
@@ -156,7 +158,7 @@ function buildSystemInstruction(mode) {
     );
   } else if (mode === "sentinel") {
     base.push(
-      "TASK: Scan all 10 Solana xStocks using get_rwa_markets_snapshot. Then in ONE parallel tool turn, call get_solana_dex_pools and get_token_price_history (timeframe '1D') ONLY for the 2-3 assets with the largest absolute peg deviation or lowest pool reserve (do NOT call get_jupiter_swap_quote in sentinel mode). Immediately synthesize your JSON response explaining why each divergence occurred and concrete execution guardrails.",
+      "TASK: Scan all 20 Solana xStocks from the live get_rwa_markets_snapshot data. Then in ONE parallel tool turn, call get_solana_dex_pools and get_token_price_history (timeframe '1D') ONLY for the 2-3 assets with the largest absolute peg deviation or lowest pool reserve (do NOT call get_jupiter_swap_quote in sentinel mode). Immediately synthesize your JSON response explaining why each divergence occurred and concrete execution guardrails.",
       "OUTPUT FORMAT: Return ONLY a valid JSON object (no markdown fences) with this structure:",
       `{
         "marketRegime": "string",
@@ -181,7 +183,7 @@ function buildSystemInstruction(mode) {
     );
   } else if (mode === "rebalance") {
     base.push(
-      "TASK: Build a wallet-aware Solana xStock rebalance proposal. First call get_rwa_markets_snapshot. Enforce the user's risk profile and natural-language constraints strictly (skipping assets whose peg spread or pool liquidity violates constraints). Then in ONE parallel tool turn, call get_solana_dex_pools on your top 3-4 eligible candidates and get_jupiter_swap_quote on proposed BUY legs, then immediately output your final JSON response.",
+      "TASK: Build a wallet-aware Solana xStock rebalance proposal using the live get_rwa_markets_snapshot data already provided. Enforce the user's risk profile and natural-language constraints strictly (skipping assets whose peg spread or pool liquidity violates constraints). Then in ONE parallel tool turn, call get_solana_dex_pools on your top 3 eligible candidates and get_jupiter_swap_quote on proposed BUY legs, then immediately output your final JSON response.",
       "OUTPUT FORMAT: Return ONLY a valid JSON object (no markdown fences) with this structure:",
       `{
         "totalInvestment": number,
@@ -239,8 +241,8 @@ function buildUserPrompt({ mode, symbol, prompt, holdings, amount, riskProfile, 
 
   if (mode === "sentinel") {
     return [
-      "Run the Autonomous Peg-Spread & Liquidity Sentinel across all 10 Solana xStocks.",
-      "Start with get_rwa_markets_snapshot, identify the largest peg deviations and thinnest Solana DEX reserves, then call get_solana_dex_pools and get_token_price_history on those top movers to diagnose why they diverged.",
+      "Run the Autonomous Peg-Spread & Liquidity Sentinel across all 20 Solana xStocks.",
+      "Inspect the pre-fetched get_rwa_markets_snapshot, identify the largest peg deviations and thinnest Solana DEX reserves, then call get_solana_dex_pools and get_token_price_history on those top 2-3 movers to diagnose why they diverged.",
       prompt ? `Additional operator note: ${prompt}` : "",
     ]
       .filter(Boolean)
@@ -401,27 +403,118 @@ export default async function handler(req, res) {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
+  const keepAliveTimer = wantsStream
+    ? setInterval(() => {
+        if (!clientClosed && !res.writableEnded) {
+          res.write(": keepalive\n\n");
+        }
+      }, 8000)
+    : null;
+
   try {
+    // Pre-fetch the CoinGecko Pro RWA snapshot for structured modes so we skip a wasted LLM turn
+    if (
+      activeMode === "rebalance" ||
+      activeMode === "sentinel" ||
+      activeMode === "research"
+    ) {
+      const preArgs = activeMode === "research" && symbol ? { symbol } : {};
+      const preCallId = "pre-0-get_rwa_markets_snapshot";
+
+      emitSse("status", {
+        step: 0,
+        phase: "hydrating",
+        message: "Fetching live CoinGecko Pro RWA snapshot...",
+      });
+
+      emitSse("tool_start", {
+        id: preCallId,
+        step: 0,
+        tool: "get_rwa_markets_snapshot",
+        args: preArgs,
+      });
+
+      try {
+        const outcome = await executeAgentTool("get_rwa_markets_snapshot", preArgs);
+        const traceItem = {
+          id: preCallId,
+          step: 0,
+          tool: "get_rwa_markets_snapshot",
+          args: preArgs,
+          endpoint: outcome.endpoint,
+          durationMs: outcome.durationMs,
+          status: "ok",
+          summary: outcome.summary,
+          data: outcome.result,
+        };
+        toolTrace.push(traceItem);
+        emitSse("tool_result", traceItem);
+
+        messages.push({
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: preCallId,
+              type: "function",
+              function: {
+                name: "get_rwa_markets_snapshot",
+                arguments: JSON.stringify(preArgs),
+              },
+            },
+          ],
+        });
+        messages.push({
+          role: "tool",
+          tool_call_id: preCallId,
+          name: "get_rwa_markets_snapshot",
+          content: JSON.stringify(outcome.result),
+        });
+      } catch (preErr) {
+        const msg = preErr?.message || "Initial snapshot fetch failed";
+        const traceItem = {
+          id: preCallId,
+          step: 0,
+          tool: "get_rwa_markets_snapshot",
+          args: preArgs,
+          endpoint: "tool-error",
+          durationMs: 0,
+          status: "error",
+          summary: msg,
+          data: { error: msg },
+        };
+        toolTrace.push(traceItem);
+        emitSse("tool_result", traceItem);
+      }
+    }
+
     let finalCompletion = null;
 
     for (let step = 1; step <= MAX_TOOL_TURNS; step++) {
       if (clientClosed) break;
+      if (step > 1 && Date.now() - startedAt > SOFT_DEADLINE_MS) {
+        break;
+      }
 
       emitSse("status", {
         step,
         phase: "planning",
         message:
           step === 1
-            ? "Planning CoinGecko Pro & Jupiter tool calls..."
-            : `Evaluating tool outputs (turn ${step})...`,
+            ? "Selecting CoinGecko Pro & Jupiter verification tools..."
+            : `Synthesizing findings (turn ${step})...`,
       });
 
-      const completion = await client.chat.completions.create({
-        model: AGENT_MODEL,
-        messages,
-        tools: QWEN_TOOLS,
-        tool_choice: "auto",
-      });
+      const remainingMs = Math.max(8000, 52000 - (Date.now() - startedAt));
+      const completion = await client.chat.completions.create(
+        {
+          model: AGENT_MODEL,
+          messages,
+          tools: QWEN_TOOLS,
+          tool_choice: "auto",
+        },
+        { timeout: Math.min(25000, remainingMs) }
+      );
 
       const responseMessage = completion.choices?.[0]?.message;
       if (!responseMessage) break;
@@ -437,7 +530,12 @@ export default async function handler(req, res) {
       const toolOutcomes = await Promise.all(
         toolCalls.map(async (toolCall, index) => {
           const callId = toolCall.id || `${step}-${index}-${toolCall.function.name}`;
-          const args = JSON.parse(toolCall.function.arguments || "{}");
+          let args = {};
+          try {
+            args = JSON.parse(toolCall.function.arguments || "{}");
+          } catch {
+            args = {};
+          }
 
           emitSse("tool_start", {
             id: callId,
@@ -495,6 +593,10 @@ export default async function handler(req, res) {
       );
 
       messages.push(...toolOutcomes);
+
+      if (Date.now() - startedAt > SOFT_DEADLINE_MS) {
+        break;
+      }
     }
 
     if (!finalCompletion && !clientClosed) {
@@ -509,10 +611,14 @@ export default async function handler(req, res) {
         content: "Synthesize your final grounded JSON response now using ONLY the tool data collected above.",
       });
 
-      const finalRes = await client.chat.completions.create({
-        model: AGENT_MODEL,
-        messages,
-      });
+      const remainingMs = Math.max(8000, 56000 - (Date.now() - startedAt));
+      const finalRes = await client.chat.completions.create(
+        {
+          model: AGENT_MODEL,
+          messages,
+        },
+        { timeout: Math.min(25000, remainingMs) }
+      );
       finalCompletion = finalRes.choices?.[0]?.message?.content || "";
     }
 
@@ -560,5 +666,9 @@ export default async function handler(req, res) {
     }
 
     return res.status(status >= 400 && status < 600 ? status : 500).json(errorPayload);
+  } finally {
+    if (keepAliveTimer) {
+      clearInterval(keepAliveTimer);
+    }
   }
 }

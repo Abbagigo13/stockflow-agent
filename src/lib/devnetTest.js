@@ -3,7 +3,8 @@ import {
   LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
-  Transaction,
+  TransactionMessage,
+  VersionedTransaction,
 } from "@solana/web3.js";
 
 import {
@@ -162,20 +163,21 @@ export async function sendDevnetSelfTransfer({
     );
   }
 
-  const { blockhash, lastValidBlockHeight } =
-    await connection.getLatestBlockhash("confirmed");
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
 
-  const transaction = new Transaction({
-    feePayer: owner,
-    blockhash,
-    lastValidBlockHeight,
-  }).add(
-    SystemProgram.transfer({
-      fromPubkey: owner,
-      toPubkey: owner,
-      lamports: TEST_TRANSFER_LAMPORTS,
-    })
-  );
+  const messageV0 = new TransactionMessage({
+    payerKey: owner,
+    recentBlockhash: blockhash,
+    instructions: [
+      SystemProgram.transfer({
+        fromPubkey: owner,
+        toPubkey: owner,
+        lamports: TEST_TRANSFER_LAMPORTS,
+      }),
+    ],
+  }).compileToV0Message();
+
+  const transaction = new VersionedTransaction(messageV0);
 
   const { signature } = await provider.signAndSendTransaction(
     transaction
