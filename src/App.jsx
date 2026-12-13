@@ -7,11 +7,13 @@ import Terminal from "./pages/Terminal";
 import Agent from "./pages/Agent";
 import Stock from "./pages/Stock";
 import Onchain from "./pages/Onchain";
+import Docs from "./pages/Docs";
 
 import { useWallet } from "./hooks/useWallet";
 
 function App() {
   const [page, setPage] = useState("landing");
+  const [docsSection, setDocsSection] = useState("overview");
   const [selectedSymbol, setSelectedSymbol] = useState("NVDAx");
   const [agentAutoRunKey, setAgentAutoRunKey] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -27,6 +29,9 @@ function App() {
 
   function navigate(nextPage, symbol = selectedSymbol, options = {}) {
     setSelectedSymbol(symbol);
+    if (nextPage === "docs") {
+      setDocsSection(options?.section || "overview");
+    }
     setPage(nextPage);
     setMobileOpen(false);
 
@@ -34,10 +39,22 @@ function App() {
       setAgentAutoRunKey((k) => k + 1);
     }
 
-    window.scrollTo({
-      top: 0,
-      behavior: "smooth",
-    });
+    if (!options?.section) {
+      window.scrollTo({
+        top: 0,
+        behavior: "smooth",
+      });
+    }
+  }
+
+  if (page === "docs") {
+    return (
+      <Docs
+        onNavigate={navigate}
+        onLaunch={() => navigate("terminal")}
+        initialSection={docsSection}
+      />
+    );
   }
 
   if (page === "terminal") {
@@ -101,6 +118,7 @@ function App() {
 
   return (
     <Landing
+      onNavigate={navigate}
       onLaunch={() => navigate("terminal")}
       onOpenAgent={() => navigate("agent")}
       mobileOpen={mobileOpen}

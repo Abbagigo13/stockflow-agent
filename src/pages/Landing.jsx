@@ -46,6 +46,7 @@ function formatPct(value) {
 }
 
 export default function Landing({
+  onNavigate,
   onLaunch,
   onOpenAgent,
   mobileOpen,
@@ -91,6 +92,18 @@ export default function Landing({
         </div>
 
         <div className={`nav-links ${mobileOpen ? "open" : ""}`}>
+          <button
+            onClick={() =>
+              onNavigate?.("docs", undefined, { section: "how-it-works" })
+            }
+          >
+            How it works
+          </button>
+
+          <button onClick={() => onNavigate?.("docs", undefined, { section: "overview" })}>
+            Docs
+          </button>
+
           <button
             onClick={() =>
               document

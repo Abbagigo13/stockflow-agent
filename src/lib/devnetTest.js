@@ -153,7 +153,8 @@ export async function sendDevnetSelfTransfer({
 
   const owner = new PublicKey(address);
 
-  const balance = await connection.getBalance(owner, "confirmed");
+  const balanceRaw = await connection.getBalance(owner, "confirmed");
+  const balance = Number(balanceRaw);
 
   if (balance < MIN_TEST_BALANCE_LAMPORTS) {
     throw new Error(
